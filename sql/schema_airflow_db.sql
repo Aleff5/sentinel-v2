@@ -1,0 +1,3 @@
+-- Airflow cria seu próprio schema no primeiro startup via `airflow db migrate`.
+-- Este arquivo existe apenas para satisfazer a convenção de nomenclatura do repositório.
+-- Nenhuma ação manual é necessária aqui.

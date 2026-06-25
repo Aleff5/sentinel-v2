@@ -1,0 +1,3 @@
+-- Metabase cria seu próprio schema no primeiro startup.
+-- Este arquivo existe apenas para satisfazer a convenção de nomenclatura do repositório.
+-- Nenhuma ação manual é necessária aqui.

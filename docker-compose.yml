@@ -1,0 +1,243 @@
+services:
+  # ===================== MENSAGERIA (Fluxo 1) =====================
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    container_name: sentinel_kafka
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      CLUSTER_ID: MkU3OEVEYTcwNTJENDM2Qg
+    volumes:
+      - sentinel_kafka_data:/var/lib/kafka/data
+    networks:
+      - sentinel-network
+    healthcheck:
+      test: ["CMD", "kafka-topics", "--bootstrap-server", "localhost:9092", "--list"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+
+  # ===================== CACHE DE CONTEXTO (Fluxo 1) =====================
+  redis:
+    image: redis:7.2-alpine
+    container_name: sentinel_redis
+    ports:
+      - "6379:6379"
+    command: redis-server --save 300 1
+    volumes:
+      - sentinel_redis_data:/data
+    networks:
+      - sentinel-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ===================== PROCESSAMENTO (Fluxo 1 e Fluxo 2) =====================
+  spark-master:
+    image: apache/spark:3.5.1
+    container_name: sentinel_spark_master
+    user: root
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
+    environment:
+      SPARK_MASTER_HOST: spark-master
+    ports:
+      - "8081:8080"   # UI do Spark master
+      - "7077:7077"
+    networks:
+      - sentinel-network
+
+  spark-worker:
+    image: apache/spark:3.5.1
+    container_name: sentinel_spark_worker
+    user: root
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    environment:
+      SPARK_WORKER_MEMORY: 2g
+      SPARK_WORKER_CORES: 2
+    depends_on:
+      - spark-master
+    networks:
+      - sentinel-network
+
+  # ===================== ARMAZENAMENTO RELACIONAL =====================
+  postgres:
+    image: postgres:16
+    container_name: sentinel_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sentinel
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sentinel123}
+      POSTGRES_DB: sentinel_ai
+    ports:
+      - "5432:5432"
+    volumes:
+      - sentinel_pgdata:/var/lib/postgresql/data
+      - ./sql:/docker-entrypoint-initdb.d
+    networks:
+      - sentinel-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sentinel"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ===================== DATA LAKE (Fluxo 2) =====================
+  minio:
+    image: minio/minio:latest
+    container_name: sentinel_minio
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-sentinel}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-sentinel123456}
+    ports:
+      - "9000:9000"   # API S3
+      - "9001:9001"   # Console web
+    command: server /data --console-address ":9001"
+    volumes:
+      - sentinel_minio_data:/data
+    networks:
+      - sentinel-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ===================== ORQUESTRAÇÃO (Fluxo 2) =====================
+  airflow-webserver:
+    build:
+      context: ./docker/airflow
+    container_name: sentinel_airflow_web
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://sentinel:${POSTGRES_PASSWORD:-sentinel123}@postgres/airflow_db
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_SECRET_KEY:-sentinel_secret_key_local}
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://sentinel:sentinel123@postgres/sentinel_ai}
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./spark_jobs:/opt/airflow/spark_jobs
+    command: >
+      bash -c "airflow db migrate &&
+               airflow users create --username admin --password admin
+                 --firstname Admin --lastname Admin --role Admin
+                 --email admin@sentinel.ai 2>/dev/null || true &&
+               airflow webserver"
+    networks:
+      - sentinel-network
+
+  airflow-scheduler:
+    build:
+      context: ./docker/airflow
+    container_name: sentinel_airflow_scheduler
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://sentinel:${POSTGRES_PASSWORD:-sentinel123}@postgres/airflow_db
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_SECRET_KEY:-sentinel_secret_key_local}
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://sentinel:sentinel123@postgres/sentinel_ai}
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./spark_jobs:/opt/airflow/spark_jobs
+    command: >
+      bash -c "airflow db migrate && airflow scheduler"
+    networks:
+      - sentinel-network
+
+  # ===================== AÇÃO / API (Fluxo 1) =====================
+  # Em modo demo: processa mensagens diretamente (sem Spark)
+  # Em modo produção: recebe decisões do Spark e executa ações
+  fastapi-acao:
+    build:
+      context: ./fastapi_acao
+    container_name: sentinel_fastapi_acao
+    environment:
+      DATABASE_URL: postgresql://sentinel:${POSTGRES_PASSWORD:-sentinel123}@postgres/sentinel_ai
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      PORTEIRO_THRESHOLD: ${PORTEIRO_THRESHOLD:-0.3}
+      TREINO_THRESHOLD: ${TREINO_THRESHOLD:-50}
+    volumes:
+      - ./spark_jobs:/app/spark_jobs
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - sentinel-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ===================== DASHBOARD DE DEMONSTRAÇÃO =====================
+  dashboard:
+    build:
+      context: ./dashboard
+    container_name: sentinel_dashboard
+    environment:
+      DATABASE_URL: postgresql://sentinel:${POSTGRES_PASSWORD:-sentinel123}@postgres/sentinel_ai
+      FASTAPI_URL: http://fastapi-acao:8000
+    ports:
+      - "8501:8501"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      fastapi-acao:
+        condition: service_healthy
+    networks:
+      - sentinel-network
+
+  # ===================== CONSUMO ANALÍTICO (Fluxo 2) =====================
+  metabase:
+    image: metabase/metabase:v0.49.7
+    container_name: sentinel_metabase
+    environment:
+      MB_DB_TYPE: postgres
+      MB_DB_DBNAME: metabase_db
+      MB_DB_PORT: 5432
+      MB_DB_USER: sentinel
+      MB_DB_PASS: ${POSTGRES_PASSWORD:-sentinel123}
+      MB_DB_HOST: postgres
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - sentinel-network
+
+networks:
+  sentinel-network:
+    driver: bridge
+
+volumes:
+  sentinel_kafka_data:
+  sentinel_redis_data:
+  sentinel_pgdata:
+  sentinel_minio_data:
