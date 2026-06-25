@@ -1,6 +1,6 @@
 # Sentinel.AI — Stack de Produção
 
-Implementação completa da arquitetura visionária do Sentinel.AI com Kafka, Spark, Redis, MinIO, Airflow e Metabase. Roda em Docker Compose como ambiente de demonstração local.
+Implementação completa da arquitetura da aplicação com Kafka, Spark, Redis, MinIO, Airflow e Metabase. Roda em Docker Compose como ambiente de demonstração local.
 
 ## Pré-requisitos
 
@@ -51,4 +51,4 @@ python scripts/simulador_carga.py --taxa 10 --duracao 60
 ## Documentação
 
 - `docs/IMPLEMENTACAO_EXECUTAVEL.md` — plano de implementação completo
-- `docs/ARQUITETURA_VISIONARIA.md` — especificação técnica e justificativas
+- `docs/ARQUITETURA_VI.md` — especificação técnica e justificativas
